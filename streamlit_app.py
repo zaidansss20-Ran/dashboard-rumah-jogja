@@ -166,26 +166,58 @@ def peta_segmen():
     kanan.plotly_chart(fig)
 
 
+def kartu(warna, atas, besar, bawah):
+    st.markdown(f"""<div style="background:{warna};color:white;padding:14px 18px;border-radius:12px;
+    margin-bottom:12px"><b>{atas}</b><div style="font-size:1.7rem;font-weight:700">{besar}</div>
+    {bawah}</div>""", unsafe_allow_html=True)
+
+
+def daftar_kartu(d):
+    for i in range(0, len(d), 3):
+        for kolom, r in zip(st.columns(3), d.iloc[i:i + 3].itertuples()):
+            with kolom:
+                kartu(WARNA[r.segmen], f"📍 {r.kecamatan}, {r.kabupaten}", rupiah(r.price_num),
+                      f"🛏️ {r.bed:.0f} 🛁 {r.bath:.0f} 🚗 {r.carport:.0f}<br>"
+                      f"Tanah {r.surface_area_num:.0f} m², bangunan {r.building_area_num:.0f} m²<br>"
+                      f"Segmen {r.segmen}")
+
+
 def cari_rumah():
     d = saring()
-    st.title("Cari rumah")
-    min_kt = st.number_input("Minimal kamar tidur", 1, int(df["bed"].max()), 1)
-    d = d[d["bed"] >= min_kt].sort_values("price_num")[list(KOLOM)]
-    st.caption(f"{len(d):,} rumah ditemukan, diurutkan dari yang termurah")
-    st.dataframe(d.rename(columns=KOLOM), hide_index=True)
-    st.download_button("Unduh hasil (CSV)", d.to_csv(index=False), "hasil_cari.csv", "text/csv")
+    banner("🔎 Cari rumah", "Atur filter di samping, lalu pilih kebutuhan kamar dan urutannya")
+    a, b = st.columns(2)
+    min_kt = a.slider("Minimal kamar tidur", 1, int(df["bed"].max()), 1)
+    urutan = b.selectbox("Urutkan", ["Termurah", "Termahal", "Tanah terluas"])
+    kol, naik = {"Termurah": ("price_num", True), "Termahal": ("price_num", False),
+                 "Tanah terluas": ("surface_area_num", False)}[urutan]
+    d = d[d["bed"] >= min_kt].sort_values(kol, ascending=naik)
+    if d.empty:
+        st.info("Tidak ada rumah yang cocok. Longgarkan filternya.")
+        return
+    for kolom, (label, nilai) in zip(st.columns(3), [
+            ("Rumah ditemukan", f"{len(d):,}"), ("Median harga", rupiah(d["price_num"].median())),
+            ("Median luas tanah", f"{d['surface_area_num'].median():.0f} m²")]):
+        kolom.metric(label, nilai, border=True)
+    st.subheader("6 pilihan teratas")
+    daftar_kartu(d.head(6))
+    st.subheader("Semua hasil")
+    tabel = d[list(KOLOM)]
+    st.dataframe(tabel.rename(columns=KOLOM), hide_index=True, column_config={
+        "Harga (Rp)": st.column_config.NumberColumn(format="localized")})
+    st.download_button("⬇️ Unduh hasil (CSV)", tabel.to_csv(index=False), "hasil_cari.csv", "text/csv")
 
 
 def cek_segmen():
-    st.title("Cek segmen rumah")
+    banner("🏷️ Cek segmen rumah", "Isi data rumah, segmennya langsung keluar")
     batas = lambda v, c: float(np.clip(v, df[c].min(), df[c].max()))
-    a, b = st.columns(2)
-    harga = a.number_input("Harga (juta Rp)", 230.0, 10000.0, 1000.0, 50.0) * 1e6
-    tanah = a.number_input("Luas tanah (m²)", 60.0, 999.0, 120.0)
-    bangunan = a.number_input("Luas bangunan (m²)", 30.0, 626.0, 100.0)
-    bed = b.number_input("Kamar tidur", 1, 8, 3)
-    bath = b.number_input("Kamar mandi", 1, 7, 2)
-    carport = b.number_input("Carport", 0, 4, 1)
+    with st.container(border=True):
+        a, b = st.columns(2)
+        harga = a.number_input("Harga (juta Rp)", 230.0, 10000.0, 1000.0, 50.0) * 1e6
+        tanah = a.number_input("Luas tanah (m²)", 60.0, 999.0, 120.0)
+        bangunan = a.number_input("Luas bangunan (m²)", 30.0, 626.0, 100.0)
+        bed = b.slider("Kamar tidur", 1, 8, 3)
+        bath = b.slider("Kamar mandi", 1, 7, 2)
+        carport = b.slider("Carport", 0, 4, 1)
 
     # Sama seperti data latih: harga per m² dihitung dari luas BANGUNAN
     baru = pd.DataFrame([{
@@ -194,31 +226,52 @@ def cek_segmen():
         "price_per_m2_log": np.log(batas(harga / bangunan, "price_per_m2")),
         "building_land_ratio": batas(bangunan / tanah, "building_land_ratio"),
         "bed": bed, "bath": bath, "carport": carport}])
-    hasil = nama[model.predict(scaler.transform(baru[FITUR]))[0]]
+    z = scaler.transform(baru[FITUR])
+    hasil = nama[model.predict(z)[0]]
+    kartu(WARNA[hasil], "Rumah ini masuk segmen", hasil, f"Harga {rupiah(harga)}")
 
-    st.subheader(f"Rumah ini masuk segmen {hasil}")
     med = df[df["segmen"] == hasil][["price_num", "surface_area_num", "building_area_num"]].median()
-    for kolom, label, nilai, m, fmt in zip(
-            st.columns(3), ["Harga", "Luas tanah", "Luas bangunan"], [harga, tanah, bangunan], med,
-            [rupiah, lambda v: f"{v:.0f} m²", lambda v: f"{v:.0f} m²"]):
-        kolom.metric(label, fmt(nilai), f"{(nilai / m - 1) * 100:+.0f}% dari median segmen",
-                     delta_color="off")
+    for kolom, label, nilai, m in zip(st.columns(3), ["Harga", "Luas tanah", "Luas bangunan"],
+                                      [harga, tanah, bangunan], med):
+        kolom.metric(label + " vs median segmen", f"{(nilai / m - 1) * 100:+.0f}%", border=True)
     st.caption("Batas antar segmen tidak tegas, jadi rumah di perbatasan bisa mirip dua segmen.")
+    st.subheader("Rumah paling mirip di data")
+    daftar_kartu(df.iloc[np.argsort(np.linalg.norm(X - z, axis=1))[:3]])
 
 
 def tentang_model():
-    st.title("Tentang model")
-    st.write("K-Means dengan k = 3 pada 7 fitur yang sudah distandardisasi.")
+    banner("🧠 Tentang model", "K-Means, 3 cluster, 7 fitur yang sudah distandardisasi")
     uji_k, banding = evaluasi(X)
-    a, b = st.columns(2)
-    a.plotly_chart(px.line(uji_k, x="k", y="Inertia", markers=True, title="Elbow"))
-    b.plotly_chart(px.line(uji_k, x="k", y="Silhouette", markers=True, title="Silhouette score"))
-    st.subheader("K-Means vs Hierarchical (k = 3)")
-    st.dataframe(banding.round(4), hide_index=True)
-    st.subheader("Median tiap segmen")
+    t1, t2, t3 = st.tabs(["Profil segmen", "Jumlah cluster", "Perbandingan algoritma"])
     kol = ["price_num", "price_per_m2", "surface_area_num", "building_area_num", "bed", "bath", "carport"]
-    st.dataframe(df.groupby("segmen")[kol].median().reindex(NAMA)
-                 .rename(columns={**KOLOM, "price_per_m2": "Harga per m² bangunan (Rp)"}))
+    med = df.groupby("segmen")[kol].median().reindex(NAMA)
+    with t1:
+        for kolom, n in zip(st.columns(3), NAMA):
+            jml = (df["segmen"] == n).sum()
+            with kolom:
+                kartu(WARNA[n], n, f"{jml / len(df):.1%}".replace(".", ","), f"{jml:,} rumah")
+        # Tiap fitur dibagi nilai terbesarnya agar bisa dibandingkan
+        rel = (med / med.max()).rename(columns={**KOLOM, "price_per_m2": "Harga per m²"})
+        panjang = rel.reset_index().melt("segmen", var_name="Fitur", value_name="Skor")
+        fig = px.line_polar(panjang, r="Skor", theta="Fitur", color="segmen", line_close=True,
+                            color_discrete_map=WARNA, range_r=[0, 1])
+        fig.update_traces(fill="toself")
+        st.plotly_chart(fig)
+        st.caption("Median tiap segmen, relatif terhadap segmen tertinggi (1 = tertinggi).")
+        st.dataframe(med.rename(columns={**KOLOM, "price_per_m2": "Harga per m² bangunan (Rp)"}))
+    with t2:
+        for kolom, y, judul in zip(st.columns(2), ["Inertia", "Silhouette"], ["Elbow", "Silhouette score"]):
+            fig = px.line(uji_k, x="k", y=y, markers=True, title=judul)
+            fig.add_vline(x=3, line_dash="dash", annotation_text="k = 3 dipilih")
+            kolom.plotly_chart(fig)
+        st.info("k = 2 punya silhouette tertinggi, tetapi terlalu kasar. k = 3 memberi 3 segmen "
+                "yang lebih berguna.")
+    with t3:
+        for kolom, m in zip(st.columns(3), ["Silhouette", "Davies-Bouldin", "Calinski-Harabasz"]):
+            kolom.plotly_chart(px.bar(banding, x="Algoritma", y=m, color="Algoritma", title=m)
+                               .update_layout(showlegend=False))
+        st.caption("Silhouette dan Calinski-Harabasz: makin tinggi makin baik. "
+                   "Davies-Bouldin: makin rendah makin baik.")
 
 
 st.navigation([
